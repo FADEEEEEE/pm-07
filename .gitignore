@@ -1,0 +1,9 @@
+config.env
+auth/client.cnf
+backups/*
+!backups/.gitkeep
+logs/*
+!logs/.gitkeep
+out/*
+!out/.gitkeep
+*.download
