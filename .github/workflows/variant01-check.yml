@@ -49,7 +49,7 @@ jobs:
           unset MYSQL_PWD
           mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 < input.sql
           for table in books readers book_issues; do
-            result="$(mysql -N -B -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e "SELECT COUNT(*),SUM(id),SUM(amount) FROM \`$table\`;")"
+            result="$(mysql -N -B -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
             printf '%s %s\n' "$table" "$result"
             [[ "$result" == $'4\t10\t100' ]]
           done
@@ -82,8 +82,8 @@ jobs:
           sha256sum backups/manual.sql | tee backups/manual.sha256.txt
           mysql --defaults-file=auth/client.cnf pm07_v01_restore < backups/manual.sql
           for table in books readers book_issues; do
-            before="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01 -e "SELECT COUNT(*),SUM(id),SUM(amount) FROM \`$table\`;")"
-            after="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01_restore -e "SELECT COUNT(*),SUM(id),SUM(amount) FROM \`$table\`;")"
+            before="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01 -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
+            after="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01_restore -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
             printf '%s before=%s after=%s\n' "$table" "$before" "$after"
             [[ "$before" == "$after" ]]
           done
@@ -131,3 +131,4 @@ jobs:
             backups/*.sha256.txt
             backups/pm07_v01_*.sql
           retention-days: 7
+
