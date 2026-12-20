@@ -48,7 +48,7 @@ jobs:
           mysql -h127.0.0.1 -uroot < /tmp/accounts-ci.sql
           unset MYSQL_PWD
           mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 < input.sql
-          mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e 'SELECT VERSION() AS server_version, CURRENT_USER() AS current_user, DATABASE() AS current_database;'
+          mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e 'SELECT VERSION() AS server_version, CURRENT_USER() AS login_name, DATABASE() AS selected_db;'
           for table in books readers book_issues; do
             result="$(mysql -N -B -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
             printf '%s %s\n' "$table" "$result"
@@ -141,4 +141,5 @@ jobs:
             backups/*.sha256.txt
             backups/pm07_v01_*.sql
           retention-days: 7
+
 
