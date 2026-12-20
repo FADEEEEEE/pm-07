@@ -107,15 +107,20 @@ jobs:
           set -e
           [[ "$failure_rc" -ne 0 ]]
           grep -q 'ERROR' /tmp/cron-test/logs/run.log
+          cp /tmp/expected-failure.log logs/controlled-failure.log
           echo 'controlled failure check passed: non-zero exit and ERROR logged'
           cron_command="$GITHUB_WORKSPACE/run.sh"
+          before_cron_count="$(grep -c 'START db=' logs/run.log)"
           printf '* * * * * /bin/bash "%s" >> "%s/logs/cron.log" 2>&1\n' "$cron_command" "$GITHUB_WORKSPACE" | crontab -
           sudo service cron start
           current_second="$(date +%S)"
           delay=$((60 - 10#$current_second + 8))
           sleep "$delay"
-          grep -q 'END result=OK' logs/cron.log
-          echo 'cron execution observed:'
+          grep -q 'pm07_v01_.*sql: OK' logs/cron.log
+          after_cron_count="$(grep -c 'START db=' logs/run.log)"
+          [[ "$after_cron_count" -gt "$before_cron_count" ]]
+          grep 'START db=\|END result=OK' logs/run.log | tail -n 4
+          echo 'cron output:'
           tail -n 4 logs/cron.log
           printf '0 3 * * * /bin/bash "%s" >> "%s/logs/cron.log" 2>&1\n' "$cron_command" "$GITHUB_WORKSPACE" | crontab -
           crontab -l
