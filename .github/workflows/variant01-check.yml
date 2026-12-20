@@ -1,0 +1,144 @@
+name: variant-01-mysql-check
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-only-password
+        ports:
+          - 3306:3306
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MySQL client and cron
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y mysql-client cron
+          mysql --version
+      - name: Run database, privilege, backup and cron checks
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          export MYSQL_PWD=ci-root-only-password
+          for attempt in $(seq 1 60); do
+            if mysqladmin -h 127.0.0.1 -uroot ping --silent; then break; fi
+            sleep 1
+          done
+          mysqladmin -h 127.0.0.1 -uroot ping --silent
+          ADMIN_PASSWORD="$(openssl rand -hex 18)"
+          APP_PASSWORD="$(openssl rand -hex 18)"
+          READ_PASSWORD="$(openssl rand -hex 18)"
+          export ADMIN_PASSWORD APP_PASSWORD READ_PASSWORD
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          sql = Path('accounts.sql').read_text(encoding='utf-8')
+          for key in ('ADMIN_PASSWORD', 'APP_PASSWORD', 'READ_PASSWORD'):
+              sql = sql.replace(key, os.environ[key])
+          Path('/tmp/accounts-ci.sql').write_text(sql, encoding='utf-8')
+          PY
+          mysql -h127.0.0.1 -uroot < /tmp/accounts-ci.sql
+          unset MYSQL_PWD
+          mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 < input.sql
+          mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e 'SELECT VERSION() AS server_version, CURRENT_USER() AS current_user, DATABASE() AS current_database;'
+          for table in books readers book_issues; do
+            result="$(mysql -N -B -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
+            printf '%s %s\n' "$table" "$result"
+            [[ "$result" == $'4\t10\t100' ]]
+          done
+          mysql -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e 'CREATE TABLE check_admin(id INT); DROP TABLE check_admin;'
+          mysql -h127.0.0.1 -uapp_user -p"$APP_PASSWORD" pm07_v01 -e 'INSERT INTO access_probe VALUES(9001,20); UPDATE access_probe SET value=30 WHERE id=9001; SELECT * FROM access_probe WHERE id=9001; DELETE FROM access_probe WHERE id=9001;'
+          mysql -h127.0.0.1 -ureadonly -p"$READ_PASSWORD" pm07_v01 -e 'SELECT * FROM access_probe;'
+          if mysql -h127.0.0.1 -ureadonly -p"$READ_PASSWORD" pm07_v01 -e 'INSERT INTO access_probe VALUES(9002,1);'; then echo 'readonly INSERT unexpectedly succeeded'; exit 1; else echo 'readonly INSERT denied as expected'; fi
+          if mysql -h127.0.0.1 -ureadonly -p"$READ_PASSWORD" pm07_v01 -e 'DELETE FROM access_probe WHERE id=1;'; then echo 'readonly DELETE unexpectedly succeeded'; exit 1; else echo 'readonly DELETE denied as expected'; fi
+          if mysql -h127.0.0.1 -uapp_user -p"$APP_PASSWORD" pm07_v01 -e 'CREATE TABLE forbidden_app(id INT);'; then echo 'app_user CREATE TABLE unexpectedly succeeded'; exit 1; else echo 'app_user CREATE TABLE denied as expected'; fi
+          if mysql -h127.0.0.1 -uapp_user -p"$APP_PASSWORD" -e "CREATE USER 'forbidden_probe'@'%' IDENTIFIED BY 'temporary-test-only';"; then echo 'app_user CREATE USER unexpectedly succeeded'; exit 1; else echo 'app_user CREATE USER denied as expected'; fi
+          probe="$(mysql -N -B -h127.0.0.1 -uadmin -p"$ADMIN_PASSWORD" pm07_v01 -e 'SELECT id,value FROM access_probe;')"
+          [[ "$probe" == $'1\t10' ]]
+          mkdir -p auth backups logs out
+          cat > config.env <<'CFG'
+          DB="pm07_v01"
+          CLIENT="mysql"
+          DUMP="mysqldump"
+          AUTH="$WORK/auth/client.cnf"
+          CFG
+          cat > auth/client.cnf <<CFG
+          [client]
+          user=admin
+          password="$ADMIN_PASSWORD"
+          host=127.0.0.1
+          port=3306
+          CFG
+          chmod 600 auth/client.cnf
+          mysqldump --defaults-file=auth/client.cnf --single-transaction --no-tablespaces --set-gtid-purged=OFF --default-character-set=utf8mb4 --result-file=backups/manual.sql pm07_v01
+          test -s backups/manual.sql
+          sha256sum backups/manual.sql | tee backups/manual.sha256.txt
+          mysql --defaults-file=auth/client.cnf pm07_v01_restore < backups/manual.sql
+          for table in books readers book_issues; do
+            before="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01 -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
+            after="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01_restore -e "SELECT COUNT(*),SUM(id),CAST(SUM(amount) AS UNSIGNED) FROM \`$table\`;")"
+            printf '%s before=%s after=%s\n' "$table" "$before" "$after"
+            [[ "$before" == "$after" ]]
+            before_row="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01 -e "SELECT * FROM ${table} WHERE id=1;")"
+            after_row="$(mysql --defaults-file=auth/client.cnf -N -B pm07_v01_restore -e "SELECT * FROM ${table} WHERE id=1;")"
+            [[ "$before_row" == "$after_row" ]]
+            echo "$table id=1 row matches after restore"
+          done
+          ./run.sh
+          test -s backups/pm07_v01_*.sql
+          test -s backups/pm07_v01_*.sql.sha256
+          printf 'expired' > backups/pm07_v01_expired.sql
+          printf 'expired-hash' > backups/pm07_v01_expired.sql.sha256
+          printf 'unrelated' > backups/unrelated_expired.sql
+          touch -d '8 days ago' backups/pm07_v01_expired.sql backups/pm07_v01_expired.sql.sha256 backups/unrelated_expired.sql
+          ./run.sh
+          test ! -e backups/pm07_v01_expired.sql
+          test ! -e backups/pm07_v01_expired.sql.sha256
+          test -e backups/unrelated_expired.sql
+          echo 'rotation check passed: matching expired SQL and checksum removed; unrelated file retained'
+          cp -a . /tmp/cron-test
+          sed -i 's/DB="pm07_v01"/DB="pm07_missing_ci"/' /tmp/cron-test/config.env
+          set +e
+          (cd /tmp/cron-test && bash ./run.sh) > /tmp/expected-failure.log 2>&1
+          failure_rc=$?
+          set -e
+          [[ "$failure_rc" -ne 0 ]]
+          echo "controlled failure exit=$failure_rc"
+          grep -q 'ERROR' /tmp/cron-test/logs/run.log
+          cp /tmp/expected-failure.log logs/controlled-failure.log
+          echo 'controlled failure check passed: non-zero exit and ERROR logged'
+          cron_command="$GITHUB_WORKSPACE/run.sh"
+          before_cron_count="$(grep -c 'START db=' logs/run.log)"
+          printf '* * * * * /bin/bash "%s" >> "%s/logs/cron.log" 2>&1\n' "$cron_command" "$GITHUB_WORKSPACE" | crontab -
+          sudo service cron start
+          current_second="$(date +%S)"
+          delay=$((60 - 10#$current_second + 8))
+          sleep "$delay"
+          grep -q 'pm07_v01_.*sql: OK' logs/cron.log
+          after_cron_count="$(grep -c 'START db=' logs/run.log)"
+          [[ "$after_cron_count" -gt "$before_cron_count" ]]
+          grep 'START db=\|END result=OK' logs/run.log | tail -n 4
+          echo 'cron output:'
+          tail -n 4 logs/cron.log
+          printf '0 3 * * * /bin/bash "%s" >> "%s/logs/cron.log" 2>&1\n' "$cron_command" "$GITHUB_WORKSPACE" | crontab -
+          crontab -l
+          echo 'all variant-01 checks passed'
+      - name: Upload verification outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: variant-01-mysql-results
+          path: |
+            logs/
+            backups/*.sha256.txt
+            backups/pm07_v01_*.sql
+          retention-days: 7
+
