@@ -99,14 +99,13 @@ jobs:
           test ! -e backups/pm07_v01_expired.sql.sha256
           test -e backups/unrelated_expired.sql
           echo 'rotation check passed: matching expired SQL and checksum removed; unrelated file retained'
-          set +e
-          WORK="$PWD" bash -c 'source ./config.env; DB=pm07_database_that_does_not_exist; export DB; ./run.sh' 2>&1 | tee logs/controlled-failure.log
-          failure_rc=${PIPESTATUS[0]}
-          set -e
-          [[ "$failure_rc" -ne 0 ]]
           cp -a . /tmp/cron-test
           sed -i 's/DB="pm07_v01"/DB="pm07_missing_ci"/' /tmp/cron-test/config.env
-          (cd /tmp/cron-test && bash ./run.sh) > /tmp/expected-failure.log 2>&1 || true
+          set +e
+          (cd /tmp/cron-test && bash ./run.sh) > /tmp/expected-failure.log 2>&1
+          failure_rc=$?
+          set -e
+          [[ "$failure_rc" -ne 0 ]]
           grep -q 'ERROR' /tmp/cron-test/logs/run.log
           echo 'controlled failure check passed: non-zero exit and ERROR logged'
           cron_command="$GITHUB_WORKSPACE/run.sh"
